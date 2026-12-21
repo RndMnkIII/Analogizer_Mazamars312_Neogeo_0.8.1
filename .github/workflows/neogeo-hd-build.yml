@@ -34,16 +34,16 @@ env:
 jobs:
   sim:
     name: Verilator bench (csync_hd)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq verilator
+      - run: sudo apt-get update && sudo apt-get install -y verilator
       - run: sh sim/csync_hd/run.sh
 
   build:
     name: Quartus compile
     needs: sim
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -124,7 +124,7 @@ jobs:
   package:
     name: Package
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
