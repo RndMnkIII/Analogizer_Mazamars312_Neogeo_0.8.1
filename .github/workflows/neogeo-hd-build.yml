@@ -1,0 +1,143 @@
+name: Neo Geo Analogizer build
+
+# Compiles the core with Quartus Lite 18.1 (the project's version) and packages
+# dist_Analogizer with the new bitstream. Branch analogizer-hd: YPbPr 480p / 480i.
+on:
+  push:
+    branches: [analogizer-hd]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+    inputs:
+      package_anyway:
+        description: 'Package the bitstream even if timing is not met'
+        type: boolean
+        default: true
+      seed:
+        description: 'Fitter seed (empty: default)'
+        type: string
+        default: ''
+      quartus_image:
+        description: 'Quartus Docker image'
+        type: string
+        default: 'raetro/quartus:18.1'
+
+concurrency:
+  group: neogeo-${{ github.ref }}-${{ github.event.inputs.seed }}
+  cancel-in-progress: true
+
+env:
+  QUARTUS_IMAGE: ${{ github.event.inputs.quartus_image || 'raetro/quartus:18.1' }}
+  SEED: ${{ github.event.inputs.seed }}
+  PROJ: src/NeoGeo Cart
+  OUT: src/NeoGeo Cart/output_files
+
+jobs:
+  sim:
+    name: Verilator bench (csync_hd)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq verilator
+      - run: sh sim/csync_hd/run.sh
+
+  build:
+    name: Quartus compile
+    needs: sim
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space for the Quartus image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          docker image prune -af >/dev/null
+          df -h /
+      - name: Pull Quartus image
+        run: docker pull -q --platform linux/amd64 "$QUARTUS_IMAGE"
+      - name: Set fitter seed
+        if: env.SEED != ''
+        run: |
+          [[ "$SEED" =~ ^[0-9]+$ ]] || { echo "::error::seed must be a number"; exit 1; }
+          printf '\nset_global_assignment -name SEED %s\n' "$SEED" >> "$PROJ/ap_core.qsf"
+        shell: bash
+      - name: Compile (quartus_sh --flow compile ap_core)
+        run: |
+          docker run --rm --platform linux/amd64 -e HOME=/tmp -v "$GITHUB_WORKSPACE":/build -w "/build/$PROJ" \
+            "$QUARTUS_IMAGE" quartus_sh --flow compile ap_core 2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - name: Hand the container's files back to the runner
+        if: always()
+        run: sudo chown -R "$USER" . || true
+      - name: Report resources and timing
+        if: always()
+        run: |
+          python3 tools/ci/annotate.py notice "Quartus version" "$OUT/ap_core.flow.rpt" "Quartus Prime Version"
+          python3 tools/ci/annotate.py notice "Fitter summary" "$OUT/ap_core.fit.summary"
+          python3 tools/ci/annotate.py notice "Timing summary" "$OUT/ap_core.sta.summary" "^(Type|Slack)"
+          if [ ! -f "$OUT/ap_core.fit.summary" ]; then
+            grep -hE "^Error" "$OUT"/*.map.rpt "$OUT"/*.fit.rpt build.log 2>/dev/null | head -40 > errors.txt || true
+            python3 tools/ci/annotate.py error "Quartus errors" errors.txt
+          fi
+      - name: Timing gate
+        id: timing
+        if: always()
+        run: python3 tools/ci/check_timing.py "$OUT/ap_core.sta.summary" --out "$OUT/timing.json"
+      - name: Worst paths when timing fails
+        if: always() && steps.timing.outputs.timing_ok == 'false'
+        run: |
+          cd "$PROJ"
+          docker run --rm --platform linux/amd64 -e HOME=/tmp -v "$GITHUB_WORKSPACE":/build -w "/build/$PROJ" "$QUARTUS_IMAGE" \
+            quartus_sta -t /build/tools/ci/report_failing_paths.tcl ap_core || true
+          sudo chown -R "$USER" . || true
+          python3 "$GITHUB_WORKSPACE/tools/ci/annotate.py" error "Worst setup paths (slow 85C)" timing_dump/slow85_setup_summary.txt
+          if [ "${{ github.event_name == 'push' || github.event.inputs.package_anyway == 'true' }}" = "true" ]; then
+            echo "::warning::Timing is NOT met: the bitstream is packaged anyway."
+          else
+            echo "::error::Timing is not met: no bitstream is packaged."
+            exit 1
+          fi
+        shell: bash
+      - name: Bitstream (reverse the bit order of every byte)
+        run: |
+          f="$OUT/ap_core.rbf"
+          [ -f "$f" ] || { echo "::error::Quartus wrote no ap_core.rbf"; exit 1; }
+          python3 tools/ci/reverse_rbf.py "$f" Core.rbf_r | tee bitstream.txt
+          sha256sum Core.rbf_r | tee bitstream.sha256
+          python3 tools/ci/annotate.py notice "Bitstream SHA-256" bitstream.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitstream
+          path: Core.rbf_r
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quartus-reports
+          path: |
+            build.log
+            src/NeoGeo Cart/output_files/*.rpt
+            src/NeoGeo Cart/output_files/*.summary
+            src/NeoGeo Cart/output_files/timing.json
+            src/NeoGeo Cart/timing_dump
+          if-no-files-found: ignore
+
+  package:
+    name: Package
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bitstream
+          path: dl
+      - name: Zip dist_Analogizer with the new bitstream
+        run: |
+          rm -rf pkg && mkdir pkg && cp -r dist_Analogizer/. pkg/
+          cp dl/Core.rbf_r pkg/Cores/Mazamars312.NeoGeo_Analogizer/Core.rbf_r
+          (cd pkg && zip -qr "../NeoGeo-Analogizer-${GITHUB_SHA::7}.zip" .)
+          sha256sum "NeoGeo-Analogizer-${GITHUB_SHA::7}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NeoGeo-Analogizer
+          path: NeoGeo-Analogizer-*.zip

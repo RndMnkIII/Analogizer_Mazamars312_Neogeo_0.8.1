@@ -204,7 +204,7 @@ module openFPGA_Pocket_Analogizer #(parameter MASTER_CLK_FREQ=50_000_000, parame
 				VsyncOut = Csync; //to DAC SYNC pin, SWITCH SOG ON
 				BLANKnOut = BLANKn;
 			end
-			4'h2: begin //YPbPr
+			4'h2, 4'hA, 4'hB: begin //YPbPr 15 kHz (2), 480p (A), 480i (B)
 				Rout = PrOut[7:2];
 				Gout = Yout[7:2];
 				Bout = PbOut[7:2];
@@ -259,14 +259,30 @@ module openFPGA_Pocket_Analogizer #(parameter MASTER_CLK_FREQ=50_000_000, parame
 	// wire CSYNC_fix;
 	// csync csync_fix(video_clk, HS_fix, VS_fix, CSYNC_fix);
 
+	// YPbPr 480p (type A): the line doubler's picture with a 480p composite sync.
+	// YPbPr 480i (type B): the core's 15 kHz picture, one frame per field, with an interlaced
+	// 525-line sync sequence (equalizing and serrated pulses, half a line of offset every other
+	// frame). The generators need active-high sync pulses: sync_norm normalizes the polarity.
+	// The core's clock is 48 MHz (MVS) or 48.34 MHz (AES); the 0.7 % do not matter here.
+	wire hd_480p = (analog_video_type == 4'hA);
+	wire hd_480i = (analog_video_type == 4'hB);
+	wire hs_c_fix, vs_c_fix, hs_sd_fix, vs_sd_fix;
+	sync_norm sync_hc (i_clk, Hsync,    hs_c_fix);
+	sync_norm sync_vc (i_clk, Vsync,    vs_c_fix);
+	sync_norm sync_hd (i_clk, Hsync_Sd, hs_sd_fix);
+	sync_norm sync_vd (i_clk, Vsync_Sd, vs_sd_fix);
+	wire cs_480p, cs_480i;
+	csync_prog #(.CLK_HZ(MASTER_CLK_FREQ)) csync_480p_gen (.clk(i_clk), .hs(hs_sd_fix), .vs(vs_sd_fix), .csync(cs_480p));
+	csync_525i #(.CLK_HZ(MASTER_CLK_FREQ)) csync_480i_gen (.clk(i_clk), .hs(hs_c_fix),  .vs(vs_c_fix),  .csync(cs_480i), .odd_frame());
+
 	wire YPbPr_sync, YPbPr_blank;
 	vga_out ybpr_video
 	(
 		.clk(video_clk),
 		.ypbpr_en(1'b1),
-		.csync(Csync),
-		.de(BLANKn),
-		.din({R&{8{BLANKn}},G&{8{BLANKn}},B&{8{BLANKn}}}), //NES specific override, because not zero color data while blanking period.
+		.csync(hd_480p ? cs_480p : hd_480i ? cs_480i : Csync),
+		.de(hd_480p ? BLANKn_SD : BLANKn),
+		.din(hd_480p ? {R_Sd[7:0],G_Sd[7:0],B_Sd[7:0]} : {R&{8{BLANKn}},G&{8{BLANKn}},B&{8{BLANKn}}}), //NES specific override, because not zero color data while blanking period.
 		.dout({PrOut,Yout,PbOut}),
 		.csync_o(YPbPr_sync),
 		.de_o(YPbPr_blank)

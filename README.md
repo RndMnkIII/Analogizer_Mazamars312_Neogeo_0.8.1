@@ -24,6 +24,17 @@ The core can output RGBS, RGsB, YPbPr, Y/C and SVGA scandoubler (50% scanlines) 
 | Y/C NTSC     |  ✅    |     Off                           |
 | Y/C PAL      |  ✅    |     Off                           |
 | Scandoubler  |  ✅    |     Off                           |
+| YPbPr 480p   |  🧪    |     On                            |
+| YPbPr 480i   |  🧪    |     On                            |
+
+🧪 Branch `analogizer-hd`, untested on hardware: video types `0xA` (YPbPr 480p) and `0xB` (YPbPr 480i) of `analogizer.bin` (the
+`AnalogizerConfigurator` needs the two entries). Analogizer does not retime the core's video, so the line and frame rate are the
+core's (AES: 15 734 Hz line, 264 lines, about 59.6 Hz; MVS: 15 625 Hz, about 59.2 Hz), not broadcast-exact.
+* **480p**: the line doubler's 31 kHz picture with a 480p composite sync (2.3 us pulses, line-rate notches in the vertical sync).
+* **480i**: the 15.7 kHz picture, one core frame per field. The vertical sync is the 525-line sequence (6 equalizing, 6 serrated
+  broad and 6 equalizing pulses) and starts half a line later every other frame, so a TV sees two interlaced fields.
+Both use bi-level sync on Y (sync on green). Use the Pocket in MVS or AES mode as before; the video type decides the output.
+Bench: `sh sim/csync_hd/run.sh`. Build: GitHub Actions workflow `Neo Geo Analogizer build`.
 
 🔹 Tested with Sony PVM-9044D
 
