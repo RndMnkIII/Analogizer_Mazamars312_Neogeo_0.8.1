@@ -4,7 +4,7 @@ name: Neo Geo Analogizer build
 # dist_Analogizer with the new bitstream. Branch analogizer-hd: YPbPr 480p / 480i.
 on:
   push:
-    branches: [analogizer-hd]
+    branches: [main]
     paths-ignore: ['**.md']
   workflow_dispatch:
     inputs:
